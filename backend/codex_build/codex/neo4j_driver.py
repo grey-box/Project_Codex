@@ -61,6 +61,7 @@ def get_translation_data(session, canonical, lang, country):
     MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
     OPTIONAL MATCH (tr)-[:USED_IN]->(c:Country)
     OPTIONAL MATCH (tr)-[:HAS_BRAND]->(b:Brand)
+    WITH tr, l, c, b
     WHERE ($lang IS NULL OR l.code = $lang)
       AND ($country IS NULL OR c.iso2 = $country)
     RETURN DISTINCT

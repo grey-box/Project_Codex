@@ -6,19 +6,13 @@ These are tests, not fixes: each still-open bug uses
 pytest.mark.xfail(strict=True) rather than being skipped or left out, so
 the test suite itself flags the moment it gets fixed -- strict=True turns
 an unexpected pass into a reported failure, so nobody has to remember to
-come back and remove the marker by hand. Two of the original four (the
-/audit/{term} tuple bug and the /translate zero-match crash) are already
-fixed -- see the notes below where their xfail tests used to be; their
-regression tests now live as plain passing tests in test_audit.py and
-test_translate.py instead.
-
-A fifth bug was found 2026-11-30 while fixing the /translate fallback
-bug (bug #1): get_translation_data()'s own language/country filter
-doesn't actually filter, which was quietly preventing bug #1's fallback
-chain from ever running in the first place. Fixing bug #1 alone exposed
-this one -- see the two tests for it below, and the bug #1 test's
-updated `reason`, which no longer passes for the right reason until this
-one is also fixed.
+come back and remove the marker by hand. Four of the original five (the
+/audit/{term} tuple bug, the /translate zero-match crash, the /translate
+fallback-filtering bug, and get_translation_data()'s broken language/
+country filter) are already fixed -- see the notes below where their
+xfail tests used to be; their regression tests now live as plain passing
+tests in test_audit.py and test_translate.py instead. Only bug #2
+(search_database()'s early-return) remains open.
 
 Full write-ups, repro steps, and root-cause analysis live in the
 dedicated bug report docs:
@@ -66,78 +60,14 @@ def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed)
 # test -- test_translate_zero_match_term_returns_empty_results in
 # test_translate.py -- rather than here.
 
-
-@pytest.mark.xfail(
-    reason="api.py's language re-filter (the original cause) was fixed "
-           "2026-11-30, but this still can't be trusted end-to-end: "
-           "get_translation_data()'s own language/country filter doesn't "
-           "actually filter (bug #5, below), so translate()'s 'direct "
-           "match' check almost always succeeds using the wrong "
-           "language's data before the fallback chain this test is "
-           "actually about ever runs. This test currently passes for the "
-           "wrong reason -- confirmed by direct reproduction, not by "
-           "this test alone.",
-    strict=True,
-)
-def test_translate_fallback_returns_results_not_empty(client, seed):
-    # Only English seeded; "de" has no direct match and no configured
-    # regional fallback chain, so translate() should fall through to the
-    # universal-English fallback and find this entry.
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English", brand="Advil")
-
-    response = client.post("/translate", json={
-        "term": "Ibuprofen", "lang": "de", "country": "US",
-    })
-
-    results = response.json()["results"]
-    # Checking brand specifically, not just len() > 0: bug #5 causes a
-    # non-empty result for the WRONG reason (a false "direct match" using
-    # English data, with brand silently nulled by that same bug) --
-    # len() alone can't tell that apart from a genuine fallback, which
-    # would correctly preserve the seeded brand.
-    assert len(results) > 0 and results[0]["brand"] == "Advil"
-
-
-@pytest.mark.xfail(
-    reason="get_translation_data()'s WHERE clause sits directly after an "
-           "OPTIONAL MATCH for brand, so in Cypher it attaches to that "
-           "optional match instead of filtering the whole row -- a "
-           "non-matching language or country doesn't exclude the row, it "
-           "just nulls `brand` (found 2026-11-30)",
-    strict=True,
-)
-def test_get_translation_data_excludes_non_matching_language(driver, seed):
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English", brand="Advil")
-
-    from codex.neo4j_driver import get_translation_data
-    with driver.session() as session:
-        rows = get_translation_data(session, "ibuprofen", "de", "US")
-
-    assert rows == [], (
-        "expected no rows for a language ('de') that was never seeded, "
-        f"got {rows!r}"
-    )
-
-
-@pytest.mark.xfail(
-    reason="Same root cause as test_get_translation_data_excludes_non_matching_language "
-           "above, exercised through the actual endpoint: a language with "
-           "no Language node anywhere in the graph should return empty "
-           "results, but get_translation_data() returns a row for it "
-           "anyway (found 2026-11-30). This used to pass as a corner-case "
-           "test in test_translate.py, but only because the now-fixed "
-           "api.py language re-filter happened to also exclude this row, "
-           "for an unrelated reason -- two bugs canceling out.",
-    strict=True,
-)
-def test_translate_language_not_loaded_at_all_returns_empty_results(client, seed):
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English")
-
-    response = client.post("/translate", json={
-        "term": "Ibuprofen", "lang": "es", "country": "US",
-    })
-
-    assert response.json()["results"] == []
+# The /translate fallback-filtering bug (bug #1, api.py's broken language
+# re-filter) and get_translation_data()'s broken language/country filter
+# (bug #5, a WHERE clause that attached to the preceding OPTIONAL MATCH
+# instead of the whole row) were both fixed on 2026-11-30. Bug #1's fix
+# alone wasn't enough to make its own regression test pass for the right
+# reason -- it only became genuinely correct once bug #5 was also fixed,
+# since bug #5 was silently feeding translate() the wrong "direct match"
+# data before its fallback chain ever ran. All three regression tests
+# (the bug #1 end-to-end test, and bug #5's direct-function and
+# endpoint-level tests) now live as plain passing tests in
+# test_translate.py rather than here.
