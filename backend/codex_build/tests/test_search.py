@@ -67,11 +67,30 @@ def test_search_with_no_match_returns_empty_list(client, seed):
     assert response.json() == []
 
 
+def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed):
+    # Naproxen's brand "Ibuprofin" is fuzzy-close to "Ibuprofen" (distance
+    # 0.0444, well under the 0.20 threshold) -- a genuine second match the
+    # UNION finds. search_database() used to early-return the instant it
+    # hit the exact canonical row, discarding this one -- bug #2, fixed
+    # 2026-11-30 by replacing that `return` with `continue` so the loop
+    # finishes collecting every row instead of stopping at the first exact
+    # hit. Moved here from test_known_bugs.py now that it's a genuine
+    # passing case rather than an xfail.
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English")
+    seed(canonical="Naproxen", translation="naproxen", country="GB",
+         lang_code="en", lang_name="English", brand="Ibuprofin")
+
+    response = client.post("/search", params={"term": "Ibuprofen"})
+
+    names = {r["name"] for r in response.json()}
+    assert names == {"Ibuprofen", "Naproxen"}, (
+        "expected both the exact canonical match and the fuzzy brand "
+        "match on the unrelated drug"
+    )
+
+
 # ── Corner cases ─────────────────────────────────────────────────────────────
-# search_database()'s early-return on an exact canonical match is
-# deliberately NOT covered here — it's a known, pre-existing bug, not a
-# corner case this phase is meant to catch. It gets its own
-# xfail(strict=True) regression test in test_known_bugs.py instead.
 
 def test_search_is_case_insensitive(client, seed):
     seed(canonical="Ibuprofen", translation="ibuprofen", country="US",

@@ -2,17 +2,19 @@
 Regression tests for known, pre-existing bugs -- kept separate from the
 other test files so they're easy to find.
 
-These are tests, not fixes: each still-open bug uses
+These were tests, not fixes: each still-open bug used
 pytest.mark.xfail(strict=True) rather than being skipped or left out, so
-the test suite itself flags the moment it gets fixed -- strict=True turns
+the test suite itself flagged the moment it got fixed -- strict=True turns
 an unexpected pass into a reported failure, so nobody has to remember to
-come back and remove the marker by hand. Four of the original five (the
+come back and remove the marker by hand. All five original bugs (the
 /audit/{term} tuple bug, the /translate zero-match crash, the /translate
-fallback-filtering bug, and get_translation_data()'s broken language/
-country filter) are already fixed -- see the notes below where their
-xfail tests used to be; their regression tests now live as plain passing
-tests in test_audit.py and test_translate.py instead. Only bug #2
-(search_database()'s early-return) remains open.
+fallback-filtering bug, get_translation_data()'s broken language/country
+filter, and search_database()'s early-return) are now fixed, 2026-11-30
+-- see the notes below where each xfail test used to be; their
+regression tests now live as plain passing tests in test_audit.py,
+test_translate.py, and test_search.py instead. This file is kept as a
+historical index of where each one moved, in case any future regression
+needs an xfail(strict=True) test of its own again.
 
 Full write-ups, repro steps, and root-cause analysis live in the
 dedicated bug report docs:
@@ -21,31 +23,6 @@ dedicated bug report docs:
     three further bugs)
 See also TESTING_LOG.md, 2026-11-12, 2026-11-23, and 2026-11-30 entries.
 """
-import pytest
-
-
-@pytest.mark.xfail(
-    reason="search_database() early-returns the instant it hits an exact "
-           "canonical match, discarding any other valid UNION matches",
-    strict=True,
-)
-def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed):
-    # Naproxen's brand "Ibuprofin" is fuzzy-close to "Ibuprofen" (distance
-    # 0.0444, well under the 0.20 threshold) -- a genuine second match the
-    # UNION finds, that the early-return then throws away.
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English")
-    seed(canonical="Naproxen", translation="naproxen", country="GB",
-         lang_code="en", lang_name="English", brand="Ibuprofin")
-
-    response = client.post("/search", params={"term": "Ibuprofen"})
-
-    names = {r["name"] for r in response.json()}
-    assert names == {"Ibuprofen", "Naproxen"}, (
-        "expected both the exact canonical match and the fuzzy brand "
-        "match on the unrelated drug"
-    )
-
 
 # The /audit/{term} tuple bug (audit_term() assigning
 # resolve_to_base_term()'s raw 2-tuple straight to `canonical` without
@@ -71,3 +48,12 @@ def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed)
 # (the bug #1 end-to-end test, and bug #5's direct-function and
 # endpoint-level tests) now live as plain passing tests in
 # test_translate.py rather than here.
+
+# Bug #2 (search_database()'s early-return on an exact canonical match,
+# discarding any other valid UNION matches found) was fixed on
+# 2026-11-30 -- the `return` inside the loop's first branch was replaced
+# with `continue`, so the loop finishes collecting every row instead of
+# stopping at the first exact hit. Its regression test now lives as a
+# plain passing test -- test_search_does_not_drop_other_matches_on_exact_canonical_hit
+# in test_search.py -- rather than here. This was the last of the five
+# originally documented bugs.

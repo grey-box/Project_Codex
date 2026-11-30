@@ -191,8 +191,8 @@ def search_database(session, term):
     for result in results:
         if (result["base"].lower() == term.lower()):
             results_array.append([result["base"], None])
-            return results_array
-        
+            continue
+
         if (result["base"] == result["brand"]):
             results_array.append([result["base"], None])
         else:
