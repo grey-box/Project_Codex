@@ -148,7 +148,8 @@ try:
         get_users_by_role,
         update_user_role,
         authenticate_user,
-        init_default_admin
+        init_default_admin,
+        get_bulk_translation_records
     )
 except Exception as exc:
     logging.critical("Failed to import codex backend: %s", exc)
@@ -645,7 +646,7 @@ def translate_term(body: TranslateRequest):
 
     resolved_canonical = raw.get("canonical") if isinstance(raw, dict) and raw.get("canonical") else body.term
 
-    if not flattened_results:
+    if not results:
         raise HTTPException(
             status_code=404,
             detail="Translation not found"
