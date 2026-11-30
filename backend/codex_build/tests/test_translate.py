@@ -71,6 +71,23 @@ def test_translate_language_not_loaded_at_all_returns_empty_results(client, seed
     assert response.json()["results"] == []
 
 
+def test_translate_zero_match_term_returns_empty_results(client, seed):
+    # A term that matches nothing at all, exactly or fuzzily. Used to
+    # crash with a 500 (resolve_to_base_term() returns None on no match,
+    # and translate() unpacked it without a None-check) -- fixed
+    # 2026-11-30. See test_known_bugs.py's note where its xfail test used
+    # to be.
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English")
+
+    response = client.post("/translate", json={
+        "term": "Zzznonexistentdrug", "lang": "en", "country": "US",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["results"] == []
+
+
 def test_translate_country_not_seeded_for_term_returns_empty_results(client, seed):
     # The API doesn't validate that the requested country actually has data
     # for this term/language — it just filters, finds nothing, and returns

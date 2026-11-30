@@ -6,10 +6,11 @@ These are tests, not fixes: each still-open bug uses
 pytest.mark.xfail(strict=True) rather than being skipped or left out, so
 the test suite itself flags the moment it gets fixed -- strict=True turns
 an unexpected pass into a reported failure, so nobody has to remember to
-come back and remove the marker by hand. One of the original four (the
-/audit/{term} tuple bug) is already fixed -- see the note below where its
-xfail test used to be; its regression test now lives as a plain passing
-test in test_audit.py instead.
+come back and remove the marker by hand. Two of the original four (the
+/audit/{term} tuple bug and the /translate zero-match crash) are already
+fixed -- see the notes below where their xfail tests used to be; their
+regression tests now live as plain passing tests in test_audit.py and
+test_translate.py instead.
 
 Full write-ups, repro steps, and root-cause analysis live in the
 dedicated bug report docs:
@@ -44,29 +45,18 @@ def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed)
     )
 
 
-@pytest.mark.xfail(
-    reason="resolve_to_base_term() returns None on zero match; translate() "
-           "unpacks it without a None-check, surfacing as an unhandled 500 "
-           "instead of a clean response",
-    strict=True,
-)
-def test_translate_zero_match_term_does_not_500(client, seed):
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English")
-
-    response = client.post("/translate", json={
-        "term": "Zzznonexistentdrug", "lang": "en", "country": "US",
-    })
-
-    assert response.status_code != 500
-
-
 # The /audit/{term} tuple bug (audit_term() assigning
 # resolve_to_base_term()'s raw 2-tuple straight to `canonical` without
 # unpacking on a match) was found here on 2026-11-23 and fixed on
 # 2026-11-30. Its regression test now lives as a plain passing test --
 # test_audit_known_term_returns_correct_breakdown in test_audit.py --
 # rather than here, since it's no longer an expected failure.
+
+# The /translate zero-match crash (resolve_to_base_term() returns None on
+# no match; translate() unpacked it without a None-check) was fixed on
+# 2026-11-30, same day. Its regression test now lives as a plain passing
+# test -- test_translate_zero_match_term_returns_empty_results in
+# test_translate.py -- rather than here.
 
 
 @pytest.mark.xfail(
