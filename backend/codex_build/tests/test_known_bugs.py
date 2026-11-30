@@ -12,11 +12,19 @@ fixed -- see the notes below where their xfail tests used to be; their
 regression tests now live as plain passing tests in test_audit.py and
 test_translate.py instead.
 
+A fifth bug was found 2026-11-30 while fixing the /translate fallback
+bug (bug #1): get_translation_data()'s own language/country filter
+doesn't actually filter, which was quietly preventing bug #1's fallback
+chain from ever running in the first place. Fixing bug #1 alone exposed
+this one -- see the two tests for it below, and the bug #1 test's
+updated `reason`, which no longer passes for the right reason until this
+one is also fixed.
+
 Full write-ups, repro steps, and root-cause analysis live in the
 dedicated bug report docs:
   - https://claude.ai/artifact/Rx7rn91bXxwsTTGhGQ8j8u (/translate fallback)
   - https://claude.ai/artifact/Hn1jaar53qQ9c4PkxU6YvE (search, audit, and
-    two further bugs)
+    three further bugs)
 See also TESTING_LOG.md, 2026-11-12, 2026-11-23, and 2026-11-30 entries.
 """
 import pytest
@@ -60,10 +68,15 @@ def test_search_does_not_drop_other_matches_on_exact_canonical_hit(client, seed)
 
 
 @pytest.mark.xfail(
-    reason="api.py's translate_term() re-filters fallback results by the "
-           "originally-requested language, which a fallback result can "
-           "never match by definition -- silently drops 100% of "
-           "fallback-path translations (found 2026-11-12)",
+    reason="api.py's language re-filter (the original cause) was fixed "
+           "2026-11-30, but this still can't be trusted end-to-end: "
+           "get_translation_data()'s own language/country filter doesn't "
+           "actually filter (bug #5, below), so translate()'s 'direct "
+           "match' check almost always succeeds using the wrong "
+           "language's data before the fallback chain this test is "
+           "actually about ever runs. This test currently passes for the "
+           "wrong reason -- confirmed by direct reproduction, not by "
+           "this test alone.",
     strict=True,
 )
 def test_translate_fallback_returns_results_not_empty(client, seed):
@@ -77,4 +90,54 @@ def test_translate_fallback_returns_results_not_empty(client, seed):
         "term": "Ibuprofen", "lang": "de", "country": "US",
     })
 
-    assert len(response.json()["results"]) > 0
+    results = response.json()["results"]
+    # Checking brand specifically, not just len() > 0: bug #5 causes a
+    # non-empty result for the WRONG reason (a false "direct match" using
+    # English data, with brand silently nulled by that same bug) --
+    # len() alone can't tell that apart from a genuine fallback, which
+    # would correctly preserve the seeded brand.
+    assert len(results) > 0 and results[0]["brand"] == "Advil"
+
+
+@pytest.mark.xfail(
+    reason="get_translation_data()'s WHERE clause sits directly after an "
+           "OPTIONAL MATCH for brand, so in Cypher it attaches to that "
+           "optional match instead of filtering the whole row -- a "
+           "non-matching language or country doesn't exclude the row, it "
+           "just nulls `brand` (found 2026-11-30)",
+    strict=True,
+)
+def test_get_translation_data_excludes_non_matching_language(driver, seed):
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English", brand="Advil")
+
+    from codex.neo4j_driver import get_translation_data
+    with driver.session() as session:
+        rows = get_translation_data(session, "ibuprofen", "de", "US")
+
+    assert rows == [], (
+        "expected no rows for a language ('de') that was never seeded, "
+        f"got {rows!r}"
+    )
+
+
+@pytest.mark.xfail(
+    reason="Same root cause as test_get_translation_data_excludes_non_matching_language "
+           "above, exercised through the actual endpoint: a language with "
+           "no Language node anywhere in the graph should return empty "
+           "results, but get_translation_data() returns a row for it "
+           "anyway (found 2026-11-30). This used to pass as a corner-case "
+           "test in test_translate.py, but only because the now-fixed "
+           "api.py language re-filter happened to also exclude this row, "
+           "for an unrelated reason -- two bugs canceling out.",
+    strict=True,
+)
+def test_translate_language_not_loaded_at_all_returns_empty_results(client, seed):
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English")
+
+    response = client.post("/translate", json={
+        "term": "Ibuprofen", "lang": "es", "country": "US",
+    })
+
+    assert response.json()["results"] == []

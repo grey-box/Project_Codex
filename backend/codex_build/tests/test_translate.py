@@ -52,24 +52,14 @@ def test_translate_resolves_brand_name_input_to_canonical_first(client, seed):
 # dedicated bug report) — asserting it now would mean asserting broken
 # behavior as correct. It becomes a test once/if that bug is fixed, same
 # policy as the other known bugs in test_known_bugs.py.
-
-def test_translate_language_not_loaded_at_all_returns_empty_results(client, seed):
-    # Only English is seeded; "es" has no Language node anywhere in the
-    # graph. translate()'s own dict computes missing_language_pack=True for
-    # this case, but TranslateResponse doesn't expose that field at all
-    # (same response-model gap noted in the bug report) — so from the API
-    # consumer's side, this is indistinguishable from "no translation
-    # exists," which is what we can actually assert here.
-    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
-         lang_code="en", lang_name="English")
-
-    response = client.post("/translate", json={
-        "term": "Ibuprofen", "lang": "es", "country": "US",
-    })
-
-    assert response.status_code == 200
-    assert response.json()["results"] == []
-
+#
+# "Requested language has no Language node anywhere in the graph" used to
+# be covered here too, asserting an empty result. That assertion only held
+# because two separate bugs happened to cancel out (see bug #5 in the
+# dedicated report) -- now that one of them is fixed, this is a genuine
+# regression caused by the other. Moved to test_known_bugs.py as an
+# xfail(strict=True) test for bug #5 instead of staying here as a
+# corner-case test that's secretly broken.
 
 def test_translate_zero_match_term_returns_empty_results(client, seed):
     # A term that matches nothing at all, exactly or fuzzily. Used to
