@@ -1,27 +1,32 @@
 """
 Tests for GET /audit/{term}.
 
-IMPORTANT: there is no happy-path test here for "known term -> correct
-breakdown." While writing one, direct verification turned up a bug that
-makes that happy path currently impossible: audit_term() does
-    canonical = resolve_to_base_term(session, term) or term
-resolve_to_base_term() returns a 2-tuple (base, brand) on a match, never a
-bare string. Since a non-empty tuple is truthy, `canonical` ends up holding
-that tuple directly (never unpacked) whenever the term actually matches
-something. That tuple then gets passed as a Cypher query parameter to
-find_missing_translations()/find_missing_brands()/get_equivalent_brands(),
-which fails with a Neo4j type-mismatch error (APOC's jaroWinklerDistance
-expects a string, not a list) -> caught by the generic except -> a 500.
-
-Notably, a zero-match term does NOT crash this way: resolve_to_base_term()
-returns None on no match, so `canonical = None or term` falls through to
-the plain string term. audit_term() only breaks on a MATCHING term -- the
-opposite of what /translate's own zero-match crash looks like.
-
-Per the "regression tests only, no fixes yet" policy applied across this
-suite, the "known term" case gets its xfail(strict=True) test in
-test_known_bugs.py, not here.
+The "known term -> correct breakdown" happy path used to be impossible
+here: audit_term() did `canonical = resolve_to_base_term(session, term) or
+term`, and resolve_to_base_term() returns a 2-tuple (base, brand) on a
+match, never a bare string -- so `canonical` ended up holding that tuple
+directly (never unpacked) whenever the term actually matched something,
+causing a Neo4j type-mismatch 500. Fixed by unpacking the tuple properly
+(see the regression test in test_known_bugs.py, which used to be
+xfail(strict=True) and is now a plain passing test).
 """
+
+
+def test_audit_known_term_returns_correct_breakdown(client, seed):
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English", brand="Advil")
+
+    response = client.get("/audit/Ibuprofen")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["term"] == "Ibuprofen"
+    assert body["canonical"] == "Ibuprofen"
+    assert body["missing_translations"] == []
+    assert body["missing_brands"] == []
+    assert body["equivalent_brands"] == [
+        {"brand": "Advil", "country": "US", "country_name": "US"}
+    ]
 
 
 def test_audit_zero_match_term_returns_clean_breakdown(client, seed):

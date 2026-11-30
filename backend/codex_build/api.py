@@ -402,7 +402,8 @@ def audit_term(term: str):
 
     try:
         with driver.session() as session:
-            canonical = resolve_to_base_term(session, term) or term
+            resolved, _ = resolve_to_base_term(session, term) or (None, None)
+            canonical = resolved or term
             missing_tx   = find_missing_translations(session, canonical)
             missing_br   = find_missing_brands(session, canonical)
             equivalents  = get_equivalent_brands(session, canonical)
