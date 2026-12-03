@@ -41,7 +41,7 @@ docker compose -f docker-compose.test.yml run --rm test-runner pytest --cov=api 
 | `test_packs_load.py` | `POST /packs/load` — happy paths + corner cases |
 | `test_audit.py` | `GET /audit/{term}` |
 | `test_fuzzy_matching.py` | The `apoc.text.jaroWinklerDistance()` matching threshold specifically |
-| `test_known_bugs.py` | `xfail(strict=True)` regression tests for confirmed, unfixed bugs |
+| `test_known_bugs.py` | Historical index of regression tests for bugs that used to live here as `xfail(strict=True)` — see below |
 
 ## Adding a new test
 
@@ -65,9 +65,47 @@ actually needs, every time.
 
 ## Known bugs
 
-Four confirmed, reproducible bugs exist in the code under test, none
-fixed yet. Each has a regression test in `test_known_bugs.py` using
-`pytest.mark.xfail(strict=True)` — the suite will flag the exact moment
-any of them get fixed, since an unexpected pass is reported as a
-failure under `strict=True`. See that file's docstring and the
-`reason=` on each test for what's actually broken and where.
+All five bugs originally found in this code (in `/search`, `/translate`,
+and `/audit/{term}`) are fixed as of 2026-11-30. Their regression tests
+now live as plain passing tests in `test_audit.py`, `test_translate.py`,
+and `test_search.py`. `test_known_bugs.py` is kept as a historical index
+of where each one moved, in case a future regression needs an
+`xfail(strict=True)` test of its own again.
+
+## A second test suite also lives in this folder
+
+`test.py`, `integration_tests.py`, `test_acl_integration.py`,
+`test_export_integration.py`, `test_population_credentials.py`,
+`test_language_catalog.py`, and `docker-compose-test.yml` (note the
+hyphen, not a dot — a different file from this suite's
+`docker-compose.test.yml`) belong to a separate integration-test suite
+that merged in from `main` alongside this one. It uses a different
+setup:
+
+## Running Unit Tests
+```bash
+python -m pytest -v test.py
+```
+
+## Setup for Integration Tests
+```bash
+docker compose -f docker-compose-test.yml up
+# Wait ~30 seconds for Neo4j, frontend, and api to be ready
+```
+
+## Running Integration Tests
+
+```bash
+python -m pytest -v integration_tests.py
+```
+
+## Adding new integration tests
+In ```integration_test.py``` create a new test function:
+```python
+#Function name must begin with 'test' or pytest will not detect it.
+ def test_function_name_here(client, test_driver):
+
+    #Call api endpoints using
+    response = client.get("/example_path")
+    assert response.status_code == 200
+ ```
