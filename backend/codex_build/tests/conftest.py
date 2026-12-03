@@ -94,6 +94,37 @@ def clean_db(driver, client):
 
 
 @pytest.fixture
+def auth_headers(driver, clean_db):
+    """Authorization header for a role permitted by require_roles() --
+    needed since main added auth to /packs/load (and /api/populate-sources,
+    not covered by this suite). The gate looks the user up by email on
+    every request, not just the token's signature, so this seeds a real
+    User node and mints a matching JWT via api.create_access_token, the
+    same way POST /auth does.
+
+    Depends on `clean_db` explicitly, not just the autouse fixture's own
+    ordering, so this user is guaranteed to be seeded AFTER the graph is
+    wiped for this test, not before.
+    """
+    from codex.neo4j_driver import create_user
+    from api import create_access_token
+
+    email = "test-admin@example.com"
+    with driver.session() as session:
+        create_user(
+            session,
+            real_name="Test Admin",
+            password="not-a-real-password",
+            role="medical professional",
+            affiliation="Test Suite",
+            email=email,
+        )
+
+    token = create_access_token({"sub": email})
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
 def seed(driver):
     """Factory fixture for writing known Term/Translation/Brand data directly,
     bypassing the API. Returns a function so a test can call it more than
