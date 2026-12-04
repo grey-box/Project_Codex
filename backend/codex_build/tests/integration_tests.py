@@ -1125,3 +1125,111 @@ def test_demoted_administrator_token_uses_current_database_role(client, admin_he
     )
 
     assert delete_response.status_code == 200
+
+
+# ___________KNOWN-BUG REGRESSION TESTS______________________________
+# Ported from Joshua McCarthy's suite on josh/api-test-infrastructure
+# (test_search.py, test_translate.py, test_audit.py). Each test pins one of
+# the backend bugs he found and fixed; expectations follow the ACL API
+# contract (404 for an unknown medication, 422 for an unloaded language).
+
+@pytest.fixture
+def seed(test_driver):
+    """Start from a graph with no medication data (users are kept) and return
+    a helper that writes Term/Translation/Brand data directly."""
+    with test_driver.session() as session:
+        session.run("MATCH (n) WHERE NOT n:User DETACH DELETE n").consume()
+
+    from codex.neo4j_driver import create_translation
+
+    def _seed(canonical, translation, country, lang_code, lang_name, brand=None, term_type="medication"):
+        with test_driver.session() as session:
+            create_translation(session, canonical, brand, country, lang_code, lang_name, translation, term_type)
+
+    return _seed
+
+
+@pytest.mark.regression
+def test_regression_translate_fallback_results_are_not_filtered_out(client, seed):
+    # Bug 1: /translate dropped every fallback translation because it
+    # re-filtered results against the originally requested language.
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English", brand="Advil")
+    # Load German for a different term, so "de" is a loaded language with
+    # no direct Ibuprofen entry and translate() must fall back to English.
+    seed(canonical="Naproxen", translation="Naproxen", country="DE",
+         lang_code="de", lang_name="German")
+
+    response = client.post("/translate", json={
+        "term": "Ibuprofen", "lang": "de", "country": "US",
+    })
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert len(results) > 0 and results[0]["brand"] == "Advil"
+
+
+@pytest.mark.regression
+def test_regression_get_translation_data_excludes_non_matching_language(test_driver, seed):
+    # Bug 5: get_translation_data()'s language/country WHERE attached to the
+    # brand OPTIONAL MATCH, so non-matching rows were returned anyway.
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English", brand="Advil")
+
+    from codex.neo4j_driver import get_translation_data
+    with test_driver.session() as session:
+        rows = get_translation_data(session, "ibuprofen", "de", "US")
+
+    assert rows == [], f"expected no rows for unseeded language 'de', got {rows!r}"
+
+
+@pytest.mark.regression
+def test_regression_translate_unknown_medication_is_not_a_500(client, seed):
+    # Bug 3: an unknown medication crashed /translate with HTTP 500
+    # (None-unpacking). Under the ACL contract it is a 404.
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English")
+
+    response = client.post("/translate", json={
+        "term": "Zzznonexistentdrug", "lang": "en", "country": "US",
+    })
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Translation not found"
+
+
+@pytest.mark.regression
+def test_regression_search_keeps_other_matches_after_exact_canonical_hit(client, seed):
+    # Bug 2: search_database() returned as soon as it hit the exact canonical
+    # row, discarding other valid matches (here a fuzzy brand match).
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English")
+    seed(canonical="Naproxen", translation="naproxen", country="GB",
+         lang_code="en", lang_name="English", brand="Ibuprofin")
+
+    response = client.post("/search/Ibuprofen")
+
+    assert response.status_code == 200
+    names = [r["name"] for r in response.json()]
+    assert set(names) == {"Ibuprofen", "Naproxen"}
+    assert names[0] == "Ibuprofen", "the exact match should rank first"
+
+
+@pytest.mark.regression
+def test_regression_audit_existing_medication_is_not_a_500(client, seed):
+    # Bug 4: /audit/{term} returned HTTP 500 for a medication that exists
+    # (tuple-unpacking).
+    seed(canonical="Ibuprofen", translation="ibuprofen", country="US",
+         lang_code="en", lang_name="English", brand="Advil")
+
+    response = client.get("/audit/Ibuprofen")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["term"] == "Ibuprofen"
+    assert body["canonical"] == "Ibuprofen"
+    assert body["missing_translations"] == []
+    assert body["missing_brands"] == []
+    assert body["equivalent_brands"] == [
+        {"brand": "Advil", "country": "US", "country_name": "US"}
+    ]

@@ -61,6 +61,7 @@ By default the above pytest command will run all tests Within `integration_tests
 - **packs**: Test cases for loading language packs, including validation and error handling.
 - **fuzzy**: Test cases for fuzzy search.
 - **auth**: Test cases for user and admin authentication.
+- **regression**: Regression tests for known backend bugs (ported from Joshua's API test suite).
 
 ## Adding new integration tests
 
