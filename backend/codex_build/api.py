@@ -275,6 +275,8 @@ class TranslationResult(BaseModel):
 class TranslateResponse(BaseModel):
     canonical: str
     results: list[TranslationResult]
+    fallback_used: bool = False
+    used_language: Optional[str] = None
 
 
 class AuditEntry(BaseModel):
@@ -479,7 +481,9 @@ def translate_term(body: TranslateRequest):
       "canonical": "ibuprofen",
       "results": [
         { "translation": "ibuprofeno", "language": "Spanish", "brand": "Advil", "country": "MX" }
-      ]
+      ],
+      "fallback_used": false,
+      "used_language": "Spanish"
       }
     """
     log.info("Translate  term=%r  lang=%s  country=%s", body.term, body.lang, body.country)
@@ -495,17 +499,14 @@ def translate_term(body: TranslateRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
     raw_results = raw.get("results", []) if isinstance(raw, dict) else []
-    target_lang_str = (body.lang or "").strip().lower()
-    # Build dynamic language map
-    LANGUAGE_MAP = {
-        "fr": "french",
-        "es": "spanish",
-        "en": "english",
-        "ru": "russian",
-        "uk": "ukrainian",
-    }
-    mapped_lang_name = LANGUAGE_MAP.get(target_lang_str, target_lang_str)
 
+    # No language re-filter here: get_translation_data() already scoped
+    # raw_results to exactly the language translate() decided to use
+    # (direct match, a regional fallback, or the universal-English
+    # fallback) at the database query level. Re-checking against the
+    # originally-requested language in Python was actively wrong -- a
+    # fallback result's language can never equal the request it fell
+    # back from, so it silently dropped every fallback translation.
     results = [
         TranslationResult(
             translation=r.get("translation", ""),
@@ -515,13 +516,6 @@ def translate_term(body: TranslateRequest):
         )
         for r in raw_results
         if (
-            not body.lang
-            or str(r.get("language", "")).lower() == target_lang_str
-            or str(r.get("lang_code", "")).lower() == target_lang_str
-            or str(r.get("language_code", "")).lower() == target_lang_str
-            or str(r.get("language", "")).lower() == mapped_lang_name
-        )
-        and (
             not body.country
             or str(r.get("country", "")).lower() == body.country.lower()
         )
@@ -532,6 +526,8 @@ def translate_term(body: TranslateRequest):
     return TranslateResponse(
         canonical=resolved_canonical,
         results=results,
+        fallback_used=bool(raw.get("fallback_used", False)) if isinstance(raw, dict) else False,
+        used_language=raw.get("used_language") if isinstance(raw, dict) else None,
     )
 
 
@@ -552,7 +548,8 @@ def audit_term(term: str):
 
     try:
         with driver.session() as session:
-            canonical = resolve_to_base_term(session, term) or term
+            resolved, _ = resolve_to_base_term(session, term) or (None, None)
+            canonical = resolved or term
             missing_tx   = find_missing_translations(session, canonical)
             missing_br   = find_missing_brands(session, canonical)
             equivalents  = get_equivalent_brands(session, canonical)

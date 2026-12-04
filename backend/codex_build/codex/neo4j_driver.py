@@ -65,6 +65,7 @@ def get_translation_data(session, canonical, lang, country):
     MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
     OPTIONAL MATCH (tr)-[:USED_IN]->(c:Country)
     OPTIONAL MATCH (tr)-[:HAS_BRAND]->(b:Brand)
+    WITH tr, l, c, b
     WHERE ($lang IS NULL OR l.code = $lang)
       AND ($country IS NULL OR c.iso2 = $country)
     RETURN DISTINCT
@@ -193,13 +194,14 @@ def search_database(session, term):
     results_array = []
     for result in results:
         if (result["base"].lower() == term.lower()):
-            results_array.append([result["base"], None])
-            return results_array
-        
-        if (result["base"] == result["brand"]):
-            results_array.append([result["base"], None])
+            entry = [result["base"], None]
+        elif (result["base"] == result["brand"]):
+            entry = [result["base"], None]
         else:
-            results_array.append([result["base"], result["brand"]])
+            entry = [result["base"], result["brand"]]
+
+        if entry not in results_array:
+            results_array.append(entry)
     return results_array
 
 # Resolves any input (canonical, translated, or fuzzy) to a base canonical term

@@ -187,6 +187,7 @@
     "searchFailed": "An error occurred during search",
     "selectResult": "Select a search result first",
     "noTranslation": "No translation found for the selected language",
+    "fallbackUsed": "No {{requested}} translation available — showing {{actual}} instead",
     "translationFailed": "Translation failed",
     "tryAgain": "Try again",
     "dismissMessage": "Dismiss message"

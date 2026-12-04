@@ -24,6 +24,7 @@ function App() {
   const [targetCountry, setTargetCountry] = useState('MX')
   const [translatedName, setTranslatedName] = useState('')
   const [translatedBrand, setTranslatedBrand] = useState('')
+  const [fallbackLanguage, setFallbackLanguage] = useState<string | null>(null)
   const [translateError, setTranslateError] = useState('')
   const [searchError, setSearchError] = useState('')
   const [hasQueryError, setHasQueryError] = useState(false)
@@ -62,6 +63,7 @@ function App() {
     setIsTranslating(false)
     setTranslatedName('')
     setTranslatedBrand('')
+    setFallbackLanguage(null)
     setTranslateError('')
   }
 
@@ -272,6 +274,7 @@ function App() {
     setTranslateError('')
     setTranslatedName('')
     setTranslatedBrand('')
+    setFallbackLanguage(null)
 
     try {
       const payload = await translateDrug(selectedResult.name, targetLanguage, finalCountry, controller.signal)
@@ -281,6 +284,7 @@ function App() {
       const brand = results.length > 0 ? extractTranslatedBrand(results) : '-'
       setTranslatedName(name)
       setTranslatedBrand(brand)
+      setFallbackLanguage(payload.fallback_used ? (payload.used_language ?? null) : null)
       if (results.length === 0 || name === '-') {
         setTranslateError(t('tools.noTranslation'))
       }
@@ -355,7 +359,8 @@ function App() {
                   clearTranslation()
                 }} onTranslate={handleTranslateSelected} isTranslating={isTranslating}
                 languages={languages} availableCountries={availableCountries}
-                translatedName={translatedName} translatedBrand={translatedBrand} translateError={translateError} />
+                translatedName={translatedName} translatedBrand={translatedBrand} translateError={translateError}
+                fallbackLanguage={fallbackLanguage} />
             ) : (
               <div className="workspace-translation-empty">
                 <p className="workspace-eyebrow">{t('workspace.stepThree')}</p>
