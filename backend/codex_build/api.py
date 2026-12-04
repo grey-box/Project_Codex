@@ -275,6 +275,8 @@ class TranslationResult(BaseModel):
 class TranslateResponse(BaseModel):
     canonical: str
     results: list[TranslationResult]
+    fallback_used: bool = False
+    used_language: Optional[str] = None
 
 
 class AuditEntry(BaseModel):
@@ -479,7 +481,9 @@ def translate_term(body: TranslateRequest):
       "canonical": "ibuprofen",
       "results": [
         { "translation": "ibuprofeno", "language": "Spanish", "brand": "Advil", "country": "MX" }
-      ]
+      ],
+      "fallback_used": false,
+      "used_language": "Spanish"
       }
     """
     log.info("Translate  term=%r  lang=%s  country=%s", body.term, body.lang, body.country)
@@ -522,6 +526,8 @@ def translate_term(body: TranslateRequest):
     return TranslateResponse(
         canonical=resolved_canonical,
         results=results,
+        fallback_used=bool(raw.get("fallback_used", False)) if isinstance(raw, dict) else False,
+        used_language=raw.get("used_language") if isinstance(raw, dict) else None,
     )
 
 

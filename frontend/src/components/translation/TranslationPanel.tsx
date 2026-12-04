@@ -16,6 +16,7 @@ interface TranslationPanelProps {
   translatedName: string
   translatedBrand: string
   translateError?: string
+  fallbackLanguage?: string | null
 }
 
 export const TranslationPanel: React.FC<TranslationPanelProps> = ({
@@ -31,6 +32,7 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
   translatedName,
   translatedBrand,
   translateError,
+  fallbackLanguage,
 }) => {
   const { t } = useTranslation()
 
@@ -38,6 +40,9 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
     value: lang.code,
     label: `${lang.label} (${lang.code.toUpperCase()})`,
   }))
+
+  const labelForCode = (code: string) =>
+    languages.find((lang) => lang.code.toLowerCase() === code.toLowerCase())?.label || code.toUpperCase()
 
   const countryOptions =
     availableCountries.length > 0
@@ -73,11 +78,21 @@ export const TranslationPanel: React.FC<TranslationPanelProps> = ({
       {translateError && <div><Alert type="error" message={translateError} /></div>}
       <div aria-live="polite" aria-busy={isTranslating}>
         {isTranslating ? <p className="text-sm text-slate-500">{t('workspace.translating')}</p> : translatedName && !translateError ? (
-          <dl className="workspace-translation-output">
-            <div className="workspace-translation-caption"><dt>{t('home.translation')}</dt><dd>{targetLanguage.toUpperCase()} · {targetCountry.toUpperCase()}</dd></div>
-            <div className="workspace-translated-term"><dt className="sr-only">{t('home.translation')}</dt><dd>{translatedName}</dd></div>
-            <div className="workspace-translated-brand"><dt>{t('workspace.regionalBrand')}</dt><dd>{translatedBrand || '—'}</dd></div>
-          </dl>
+          <>
+            {fallbackLanguage && (
+              <div className="workspace-translation-fallback-note">
+                <Alert type="info" message={t('tools.fallbackUsed', {
+                  requested: labelForCode(targetLanguage),
+                  actual: labelForCode(fallbackLanguage),
+                })} />
+              </div>
+            )}
+            <dl className="workspace-translation-output">
+              <div className="workspace-translation-caption"><dt>{t('home.translation')}</dt><dd>{targetLanguage.toUpperCase()} · {targetCountry.toUpperCase()}</dd></div>
+              <div className="workspace-translated-term"><dt className="sr-only">{t('home.translation')}</dt><dd>{translatedName}</dd></div>
+              <div className="workspace-translated-brand"><dt>{t('workspace.regionalBrand')}</dt><dd>{translatedBrand || '—'}</dd></div>
+            </dl>
+          </>
         ) : !translateError && <p className="text-sm text-slate-500">{t('workspace.destinationHint')}</p>}
       </div>
     </div>

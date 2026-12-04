@@ -49,6 +49,8 @@ export interface TranslateResultRow {
 export interface TranslateResponse {
   found: boolean
   results: TranslateResultRow[]
+  fallback_used: boolean
+  used_language: string | null
 }
 
 export interface TranslateRequest {
