@@ -2,10 +2,8 @@
 from neo4j import GraphDatabase       # Python driver from Neo4j
 from dotenv import load_dotenv        # Loads environment variables from .env file
 import os                             # Access to OS environment variables
-import logging
 import bcrypt                         # Used for hashing passwords
-
-log = logging.getLogger(__name__)
+import logging
 
 # Loads environment varibles 
 load_dotenv()
@@ -17,6 +15,76 @@ password = os.getenv("NEO4J_PASSWORD")
 
 # Connect to Neo4j
 driver = GraphDatabase.driver(uri, auth=(user, password))
+
+# Setup logging
+logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(name)s  %(message)s")
+log = logging.getLogger("codex.neo4j_driver")
+
+
+TRANSLATION_EXPORT_FIELDS = [
+    "canonical",
+    "term_type",
+    "translation",
+    "brand",
+    "country_code",
+    "country_name",
+    "language_code",
+    "language_name",
+]
+
+
+def get_bulk_translation_records(session, start=0, end=None):
+    """Return an inclusive slice of spreadsheet-ready translation rows."""
+    parameters = {"start": start}
+    graph_match = """
+    MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
+    OPTIONAL MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
+    OPTIONAL MATCH (tr)-[:USED_IN]->(c:Country)
+    OPTIONAL MATCH (tr)-[:HAS_BRAND]->(b:Brand)
+    """
+
+    count_record = session.run(
+        f"""
+        {graph_match}
+        RETURN count(*) AS total
+        """
+    ).single()
+    total = count_record["total"] if count_record else 0
+
+    limit_clause = ""
+    if end is not None:
+        parameters["limit"] = end - start + 1
+        limit_clause = "LIMIT $limit"
+
+    result = session.run(
+        f"""
+        {graph_match}
+        RETURN t.canonical AS canonical,
+               t.type AS term_type,
+               tr.text AS translation,
+               b.name AS brand,
+               coalesce(c.iso2, tr.country) AS country_code,
+               c.name AS country_name,
+               l.code AS language_code,
+               l.name AS language_name
+        ORDER BY toLower(coalesce(t.canonical, '')),
+                 toLower(coalesce(l.code, '')),
+                 toLower(coalesce(c.iso2, tr.country, '')),
+                 toLower(coalesce(tr.text, '')),
+                 toLower(coalesce(b.name, '')),
+                 elementId(tr)
+        SKIP $start
+        {limit_clause}
+        """,
+        **parameters,
+    )
+
+    rows = [
+        {field: record[field] for field in TRANSLATION_EXPORT_FIELDS}
+        for record in result
+    ]
+    return total, TRANSLATION_EXPORT_FIELDS.copy(), rows
+
 
 # Create or update translation nodes for any medical term (medication and symtom)
 def create_translation(session, canonical, brand, country, lang_code, lang_name, translation, term_type="medication"):
@@ -50,7 +118,7 @@ def create_translation(session, canonical, brand, country, lang_code, lang_name,
         session.run(query, canonical=canonical, translation=translation, country=country, brand=brand)
 
     # Just for comfirmation in console for verification
-    print(f"Added {canonical} → {translation} ({lang_name}) / Brand: {brand} in {country}")
+    log.info(f"Added {canonical} → {translation} ({lang_name}) / Brand: {brand} in {country}")
 
 # Retrieves all translations and related info for a given term
 def get_translation_data(session, canonical, lang, country):
@@ -65,6 +133,7 @@ def get_translation_data(session, canonical, lang, country):
     MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
     OPTIONAL MATCH (tr)-[:USED_IN]->(c:Country)
     OPTIONAL MATCH (tr)-[:HAS_BRAND]->(b:Brand)
+    WITH tr, l, c, b
     WHERE ($lang IS NULL OR l.code = $lang)
       AND ($country IS NULL OR c.iso2 = $country)
     RETURN DISTINCT
@@ -155,35 +224,41 @@ def get_equivalent_brands(session, term):
 
 # Searches for canonical terms given any input (canonical, translated, or fuzzy)
 def search_database(session, term): 
+    # Exact matches score 0.0; fuzzy matches score their Jaro-Winkler distance.
+    # Each (brand, base) pair keeps its best score and results come back
+    # closest match first (Arshit's ranking, restored after the Nov 14 revert).
     query = """
     CALL {
         MATCH (t:Term)
         WHERE t.canonical = $term
-        RETURN t.canonical AS brand, t.canonical AS base
+        RETURN t.canonical AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)<-[:CONTAINS]-(b:Brand)
         WHERE b.name = $term
-        RETURN b.name AS brand, t.canonical AS base
+        RETURN b.name AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
         WHERE tr.text = $term
-        RETURN t.canonical AS brand, t.canonical AS base
+        RETURN t.canonical AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)
-        WHERE apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) < 0.20
-        RETURN t.canonical AS brand, t.canonical AS base
+        WITH t, apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN t.canonical AS brand, t.canonical AS base, distance
         UNION
         MATCH (t:Term)<-[:CONTAINS]-(b:Brand)
-        WHERE apoc.text.jaroWinklerDistance(toLower(b.name), toLower($term)) < 0.20
-        RETURN b.name AS brand, t.canonical AS base
+        WITH t, b, apoc.text.jaroWinklerDistance(toLower(b.name), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN b.name AS brand, t.canonical AS base, distance
         UNION
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
-        WHERE apoc.text.jaroWinklerDistance(toLower(tr.text), toLower($term)) < 0.20
-        RETURN t.canonical AS brand, t.canonical AS base
+        WITH t, tr, apoc.text.jaroWinklerDistance(toLower(tr.text), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN t.canonical AS brand, t.canonical AS base, distance
     }
-    WITH collect({brand: brand, base: base}) AS results
-    UNWIND results AS row
-    RETURN row.brand AS brand, row.base AS base
+    WITH brand, base, min(distance) AS distance
+    RETURN brand, base
+    ORDER BY distance ASC, toLower(base), toLower(brand)
     """
 
     results = session.run(query, term=term)
@@ -194,8 +269,8 @@ def search_database(session, term):
     for result in results:
         if (result["base"].lower() == term.lower()):
             results_array.append([result["base"], None])
-            return results_array
-        
+            continue
+
         if (result["base"] == result["brand"]):
             results_array.append([result["base"], None])
         else:
@@ -515,6 +590,7 @@ def update_user_role(session, email: str, new_role: str) -> dict | None:
     
     log.error(f"User with email '{email}' not found.")
     return None
+
 def count_administrators(session) -> int:
     query = """
     MATCH (u:User)

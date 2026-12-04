@@ -216,9 +216,8 @@ def test_get_users_database_error():
         response = client.get("/users")
 
     assert response.status_code == 500
-    assert response.json() == {
-        "detail": "Database connection failed"
-    }
+    assert response.json() == {"detail": api.INTERNAL_ERROR_DETAIL}
+    assert "Database connection failed" not in response.text
     
 def test_get_user_by_email():
     mock_users = {
@@ -528,5 +527,6 @@ def test_delete_user_exception_thrown():
         )
     
     assert response.status_code == 500
-    assert response.json()["detail"] == f"Some Exception Thrown"
+    assert response.json()["detail"] == api.INTERNAL_ERROR_DETAIL
+    assert "Some Exception Thrown" not in response.text
 

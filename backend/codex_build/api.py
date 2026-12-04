@@ -17,6 +17,7 @@ Endpoints
   POST /demo/load           Load built-in sample data
   POST /packs/load          Upload and load a language pack JSON
   GET  /languages           List language codes that have data in Neo4j
+  GET  /api/bulk-return     Protected JSON data export
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import os
 import tempfile
 import logging
 import secrets
-from typing import Any, List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, status, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +38,7 @@ from pydantic import BaseModel, Field, field_serializer
 from dotenv import load_dotenv
 
 import jwt
+import json
 from datetime import datetime, timedelta, timezone
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
@@ -49,8 +51,14 @@ from ocr.ocrmatching import router as ocr_router
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 # ── JSON Web Token (JWT) setup and functions ─────────────────────────────────
+# Deployments must set a stable, securely generated JWT_SECRET_KEY. The random
+# fallback keeps local runs working but invalidates every token on restart.
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "").strip() or secrets.token_urlsafe(48)
 JWT_ALGORITHM = "HS256"
+
+# Generic message for unexpected 500s; the real error is only written to the
+# server log (log.exception) so internal details never reach API clients.
+INTERNAL_ERROR_DETAIL = "An unexpected server error occurred. Please try again later."
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24   # access lasts for 24 hours
 
 security = HTTPBearer(auto_error=False)
@@ -149,6 +157,7 @@ try:
         authenticate_user,
         get_medication_export_records,
         get_clinical_export_records,
+        get_bulk_translation_records,
     )
 except Exception as exc:
     logging.critical("Failed to import codex backend: %s", exc)
@@ -159,20 +168,22 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(name)s  %(messa
 log = logging.getLogger("codex.api")
 
 BASE_DIR = Path(__file__).resolve().parent
+TARGET_FOLDER_PATH = BASE_DIR / "codex" / "language_packs"
 DEMO_PACKS_DIR = BASE_DIR / "demo_language_packs"
 LOAD_DEMO_DATA = os.getenv("LOAD_DEMO_DATA", "true").lower() in ("true", "1", "yes")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # seed default admin user (only when DEFAULT_ADMIN_* env vars are set)
     if os.getenv("TESTING") != "true":
         init_default_admin()
 
     if LOAD_DEMO_DATA:
-        log.info("Scanning demo language packs directory: %s", DEMO_PACKS_DIR)
-        if DEMO_PACKS_DIR.exists() and DEMO_PACKS_DIR.is_dir():
-            load_demo_data(str(DEMO_PACKS_DIR))
-        else:
-            log.warning("Demo language packs directory '%s' does not exist.", DEMO_PACKS_DIR)
+            log.info("Scanning demo language packs directory: %s", DEMO_PACKS_DIR)
+            if DEMO_PACKS_DIR.exists() and DEMO_PACKS_DIR.is_dir():
+                load_demo_data(str(DEMO_PACKS_DIR))
+            else:
+                log.warning("Demo language packs directory '%s' does not exist.", DEMO_PACKS_DIR)
     else:
         log.info("LOAD_DEMO_DATA is false; skipping automatic demo pack loading.")
 
@@ -385,6 +396,45 @@ class TokenResponse(BaseModel):
     role: str
 
 
+class BulkReturnRange(BaseModel):
+    start: int
+    end: Optional[int]
+
+
+class BulkReturnResponse(BaseModel):
+    range: BulkReturnRange
+    total: int
+    count: int
+    columns: List[str]
+    rows: List[Dict[str, Any]]
+
+
+def _parse_csv_query_values(values: Optional[List[str]]) -> List[str]:
+    """Support both ``?fields=a,b`` and ``?fields=a&fields=b`` syntax."""
+    parsed = []
+    for value in values or []:
+        for item in value.split(","):
+            item = item.strip()
+            if item and item not in parsed:
+                parsed.append(item)
+    return parsed
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert Neo4j-specific values into values accepted by JSON encoders."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return isoformat()
+    return str(value)
+
+
 # ── Routes ───────────────────────────────────────────────────────────────────
 
 @app.get(
@@ -409,8 +459,87 @@ def health():
         api_version=app.version,
     )
 
+
+@app.get(
+    "/api/bulk-return",
+    response_model=BulkReturnResponse,
+    summary="Return a spreadsheet-ready JSON data export",
+    tags=["data"],
+    dependencies=[Depends(require_roles(["medical professional", "administrator"]))],
+)
+def bulk_return(
+    start: int = Query(
+        0,
+        ge=0,
+        description="Zero-based index of the first row to return (inclusive).",
+    ),
+    end: Optional[int] = Query(
+        None,
+        ge=0,
+        description="Zero-based index of the last row to return (inclusive); omit for the end of the database.",
+    ),
+    fields: Optional[List[str]] = Query(
+        None,
+        description="Optional attributes to include; repeat or provide a comma-separated list.",
+    ),
+):
+    """Return a rectangular JSON table suitable for spreadsheets.
+
+    Joins terms, translations, brands, countries, and languages into useful
+    rows and supports predictable range-based chunks.
+    """
+    if end is not None and end < start:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="'end' must be greater than or equal to 'start'.",
+        )
+
+    requested_fields = _parse_csv_query_values(fields)
+
+    try:
+        with driver.session() as session:
+            total, database_fields, raw_rows = get_bulk_translation_records(
+                session,
+                start=start,
+                end=end,
+            )
+    except Exception as exc:
+        log.exception("bulk_return failed")
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
+
+    available_fields = set(database_fields)
+
+    if requested_fields:
+        unknown_fields = [field for field in requested_fields if field not in available_fields]
+        if unknown_fields:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "message": "One or more requested fields are not present in the selected data.",
+                    "unknown_fields": unknown_fields,
+                    "available_fields": sorted(available_fields),
+                },
+            )
+        columns = requested_fields
+    else:
+        columns = database_fields
+
+    rows = [
+        {column: _json_safe(row.get(column)) for column in columns}
+        for row in raw_rows
+    ]
+    actual_end = start + len(rows) - 1 if rows else None
+
+    return BulkReturnResponse(
+        range=BulkReturnRange(start=start, end=actual_end),
+        total=total,
+        count=len(rows),
+        columns=columns,
+        rows=rows,
+    )
+
 @app.post(
-    "/search",
+    "/search/{term}",
     response_model=List[SearchResponse],
     tags=["translation"],
 )
@@ -420,7 +549,10 @@ def search(term: str):
         with driver.session() as session:
             results = search_database(session, term)
             if not results:
-                return []
+                raise HTTPException(
+                    status_code=404,
+                    detail="Translation term not found."
+                )
             for result in results:
                 canonical = result[0]
                 brand = result[1]
@@ -451,6 +583,8 @@ def search(term: str):
                         language=languages,
                         uploaded_at=""
                     ))
+    except HTTPException:
+        raise
     except Exception as exc:
         log.exception("search raised an unexpected error")
         raise HTTPException(status_code=500, detail="An unexpected error occurred while processing your search.")
@@ -484,6 +618,14 @@ def translate_term(body: TranslateRequest):
     """
     log.info("Translate  term=%r  lang=%s  country=%s", body.term, body.lang, body.country)
 
+    # Restored from acl-branch (Arshit's unhappy-path handling), which the
+    # Nov 14 search revert removed along with the synonym changes.
+    if body.lang and not language_exists(body.lang):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Language pack '{body.lang}' is not loaded"
+        )
+
     try:
         raw_data = translate(term=body.term, lang=body.lang, country=body.country)
         if isinstance(raw_data, str):
@@ -492,20 +634,17 @@ def translate_term(body: TranslateRequest):
             raw = raw_data
     except Exception as exc:
         log.exception("translate() raised an unexpected error")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
     raw_results = raw.get("results", []) if isinstance(raw, dict) else []
-    target_lang_str = (body.lang or "").strip().lower()
-    # Build dynamic language map
-    LANGUAGE_MAP = {
-        "fr": "french",
-        "es": "spanish",
-        "en": "english",
-        "ru": "russian",
-        "uk": "ukrainian",
-    }
-    mapped_lang_name = LANGUAGE_MAP.get(target_lang_str, target_lang_str)
 
+    # No language re-filter here: get_translation_data() already scoped
+    # raw_results to exactly the language translate() decided to use
+    # (direct match, a regional fallback, or the universal-English
+    # fallback) at the database query level. Re-checking against the
+    # originally-requested language in Python was actively wrong -- a
+    # fallback result's language can never equal the request it fell
+    # back from, so it silently dropped every fallback translation.
     results = [
         TranslationResult(
             translation=r.get("translation", ""),
@@ -515,19 +654,18 @@ def translate_term(body: TranslateRequest):
         )
         for r in raw_results
         if (
-            not body.lang
-            or str(r.get("language", "")).lower() == target_lang_str
-            or str(r.get("lang_code", "")).lower() == target_lang_str
-            or str(r.get("language_code", "")).lower() == target_lang_str
-            or str(r.get("language", "")).lower() == mapped_lang_name
-        )
-        and (
             not body.country
             or str(r.get("country", "")).lower() == body.country.lower()
         )
     ]
 
     resolved_canonical = raw.get("canonical") if isinstance(raw, dict) and raw.get("canonical") else body.term
+
+    if not results:
+        raise HTTPException(
+            status_code=404,
+            detail="Translation not found"
+        )
 
     return TranslateResponse(
         canonical=resolved_canonical,
@@ -552,13 +690,14 @@ def audit_term(term: str):
 
     try:
         with driver.session() as session:
-            canonical = resolve_to_base_term(session, term) or term
+            resolved, _ = resolve_to_base_term(session, term) or (None, None)
+            canonical = resolved or term
             missing_tx   = find_missing_translations(session, canonical)
             missing_br   = find_missing_brands(session, canonical)
             equivalents  = get_equivalent_brands(session, canonical)
     except Exception as exc:
         log.exception("audit raised an unexpected error")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
     return AuditResponse(
         term=term,
@@ -600,6 +739,8 @@ async def load_pack(file: UploadFile = File(...)):
     """
     if not file.filename or not file.filename.endswith(".json"):
         raise HTTPException(status_code=400, detail="File must be a .json language pack")
+    
+    
 
     log.info("Loading language pack: %s", file.filename)
 
@@ -609,12 +750,21 @@ async def load_pack(file: UploadFile = File(...)):
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
+            
 
         message = load_language_pack(tmp_path)
+        
+        if message.startswith("Missing"):
+            raise HTTPException(status_code=400, detail=f"Invalid JSON format: {message}")
+        
         return MessageResponse(message=message)
+    except HTTPException:
+        raise
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid JSON format: malformed JSON")
     except Exception as exc:
         log.exception("load_pack failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
     finally:
         if "tmp_path" in locals() and os.path.exists(tmp_path):
             os.unlink(tmp_path)
@@ -653,7 +803,7 @@ def list_languages():
         return LanguagesResponse(languages=languages, countries=countries_map)
     except Exception as exc:
         log.exception("list_languages failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 @app.post(
     "/auth",
@@ -721,7 +871,7 @@ def api_create_user(body: UserCreateRequest):
         raise
     except Exception as exc:
         log.exception("api_create_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
@@ -743,7 +893,7 @@ def api_get_users(
             return get_all_users(session, limit=limit)
     except Exception as exc:
         log.exception("api_get_users failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
@@ -768,7 +918,7 @@ def api_get_user(email: str):
         raise
     except Exception as exc:
         log.exception("api_get_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.patch(
@@ -814,7 +964,7 @@ def api_update_user(email: str, body: UserUpdateRequest):
         raise
     except Exception as exc:
         log.exception("api_update_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.delete(
@@ -868,7 +1018,7 @@ def api_delete_user(
         raise
     except Exception as exc:
         log.exception("api_delete_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 @app.get(
     "/users/{email}/role",
@@ -892,7 +1042,7 @@ def api_get_user_role(email: str):
         raise
     except Exception as exc:
         log.exception("api_get_user_role failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.put(
@@ -935,7 +1085,7 @@ def api_update_user_role(email: str, body: UserRoleUpdateRequest):
         raise
     except Exception as exc:
         log.exception("api_update_user_role failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
