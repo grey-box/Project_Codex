@@ -41,7 +41,8 @@ async def ocr_matching_endpoint(
     except Exception as e:
         error_message = f"Error performing OCR extraction: {str(e)}"
         logger.error(error_message)
+        # Keep exception details in the server log, not in the response.
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=error_message
+            detail="Error performing OCR extraction."
         )

@@ -55,6 +55,10 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 # fallback keeps local runs working but invalidates every token on restart.
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "").strip() or secrets.token_urlsafe(48)
 JWT_ALGORITHM = "HS256"
+
+# Generic message for unexpected 500s; the real error is only written to the
+# server log (log.exception) so internal details never reach API clients.
+INTERNAL_ERROR_DETAIL = "An unexpected server error occurred. Please try again later."
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24   # access lasts for 24 hours
 
 security = HTTPBearer(auto_error=False)
@@ -501,7 +505,7 @@ def bulk_return(
             )
     except Exception as exc:
         log.exception("bulk_return failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
     available_fields = set(database_fields)
 
@@ -630,7 +634,7 @@ def translate_term(body: TranslateRequest):
             raw = raw_data
     except Exception as exc:
         log.exception("translate() raised an unexpected error")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
     raw_results = raw.get("results", []) if isinstance(raw, dict) else []
 
@@ -693,7 +697,7 @@ def audit_term(term: str):
             equivalents  = get_equivalent_brands(session, canonical)
     except Exception as exc:
         log.exception("audit raised an unexpected error")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
     return AuditResponse(
         term=term,
@@ -760,7 +764,7 @@ async def load_pack(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Invalid JSON format: malformed JSON")
     except Exception as exc:
         log.exception("load_pack failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
     finally:
         if "tmp_path" in locals() and os.path.exists(tmp_path):
             os.unlink(tmp_path)
@@ -799,7 +803,7 @@ def list_languages():
         return LanguagesResponse(languages=languages, countries=countries_map)
     except Exception as exc:
         log.exception("list_languages failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 @app.post(
     "/auth",
@@ -867,7 +871,7 @@ def api_create_user(body: UserCreateRequest):
         raise
     except Exception as exc:
         log.exception("api_create_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
@@ -889,7 +893,7 @@ def api_get_users(
             return get_all_users(session, limit=limit)
     except Exception as exc:
         log.exception("api_get_users failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
@@ -914,7 +918,7 @@ def api_get_user(email: str):
         raise
     except Exception as exc:
         log.exception("api_get_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.patch(
@@ -960,7 +964,7 @@ def api_update_user(email: str, body: UserUpdateRequest):
         raise
     except Exception as exc:
         log.exception("api_update_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.delete(
@@ -1014,7 +1018,7 @@ def api_delete_user(
         raise
     except Exception as exc:
         log.exception("api_delete_user failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 @app.get(
     "/users/{email}/role",
@@ -1038,7 +1042,7 @@ def api_get_user_role(email: str):
         raise
     except Exception as exc:
         log.exception("api_get_user_role failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.put(
@@ -1081,7 +1085,7 @@ def api_update_user_role(email: str, body: UserRoleUpdateRequest):
         raise
     except Exception as exc:
         log.exception("api_update_user_role failed")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get(
