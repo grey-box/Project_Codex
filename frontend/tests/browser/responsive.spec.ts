@@ -10,7 +10,7 @@ async function setup(page: Page) {
   await page.route('http://localhost:8000/**', route => {
     const path = new URL(route.request().url()).pathname
     return route.fulfill({ json: path === '/languages' ? { languages: ['en', 'es', 'fr', 'de'] }
-      : path === '/search' ? [record]
+      : path.startsWith('/search/') ? [record]
       : path === '/packs/load' ? { message: 'Fixture language pack imported' }
       : { results: [{ translation: longName, brand: longBrand }] } })
   })

@@ -2,10 +2,8 @@
 from neo4j import GraphDatabase       # Python driver from Neo4j
 from dotenv import load_dotenv        # Loads environment variables from .env file
 import os                             # Access to OS environment variables
-import logging
 import bcrypt                         # Used for hashing passwords
-
-log = logging.getLogger(__name__)
+import logging
 
 # Loads environment varibles 
 load_dotenv()
@@ -17,6 +15,76 @@ password = os.getenv("NEO4J_PASSWORD")
 
 # Connect to Neo4j
 driver = GraphDatabase.driver(uri, auth=(user, password))
+
+# Setup logging
+logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(name)s  %(message)s")
+log = logging.getLogger("codex.neo4j_driver")
+
+
+TRANSLATION_EXPORT_FIELDS = [
+    "canonical",
+    "term_type",
+    "translation",
+    "brand",
+    "country_code",
+    "country_name",
+    "language_code",
+    "language_name",
+]
+
+
+def get_bulk_translation_records(session, start=0, end=None):
+    """Return an inclusive slice of spreadsheet-ready translation rows."""
+    parameters = {"start": start}
+    graph_match = """
+    MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
+    OPTIONAL MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
+    OPTIONAL MATCH (tr)-[:USED_IN]->(c:Country)
+    OPTIONAL MATCH (tr)-[:HAS_BRAND]->(b:Brand)
+    """
+
+    count_record = session.run(
+        f"""
+        {graph_match}
+        RETURN count(*) AS total
+        """
+    ).single()
+    total = count_record["total"] if count_record else 0
+
+    limit_clause = ""
+    if end is not None:
+        parameters["limit"] = end - start + 1
+        limit_clause = "LIMIT $limit"
+
+    result = session.run(
+        f"""
+        {graph_match}
+        RETURN t.canonical AS canonical,
+               t.type AS term_type,
+               tr.text AS translation,
+               b.name AS brand,
+               coalesce(c.iso2, tr.country) AS country_code,
+               c.name AS country_name,
+               l.code AS language_code,
+               l.name AS language_name
+        ORDER BY toLower(coalesce(t.canonical, '')),
+                 toLower(coalesce(l.code, '')),
+                 toLower(coalesce(c.iso2, tr.country, '')),
+                 toLower(coalesce(tr.text, '')),
+                 toLower(coalesce(b.name, '')),
+                 elementId(tr)
+        SKIP $start
+        {limit_clause}
+        """,
+        **parameters,
+    )
+
+    rows = [
+        {field: record[field] for field in TRANSLATION_EXPORT_FIELDS}
+        for record in result
+    ]
+    return total, TRANSLATION_EXPORT_FIELDS.copy(), rows
+
 
 # Create or update translation nodes for any medical term (medication and symtom)
 def create_translation(session, canonical, brand, country, lang_code, lang_name, translation, term_type="medication"):
@@ -50,7 +118,7 @@ def create_translation(session, canonical, brand, country, lang_code, lang_name,
         session.run(query, canonical=canonical, translation=translation, country=country, brand=brand)
 
     # Just for comfirmation in console for verification
-    print(f"Added {canonical} → {translation} ({lang_name}) / Brand: {brand} in {country}")
+    log.info(f"Added {canonical} → {translation} ({lang_name}) / Brand: {brand} in {country}")
 
 # Retrieves all translations and related info for a given term
 def get_translation_data(session, canonical, lang, country):
@@ -515,6 +583,7 @@ def update_user_role(session, email: str, new_role: str) -> dict | None:
     
     log.error(f"User with email '{email}' not found.")
     return None
+
 def count_administrators(session) -> int:
     query = """
     MATCH (u:User)

@@ -11,7 +11,7 @@ async function fixture(page: Page) {
   await page.route('http://localhost:8000/**', async route => {
     const path = new URL(route.request().url()).pathname
     const body = path === '/languages' ? { languages: ['en', 'es', 'fr'] }
-      : path === '/search' ? medications
+      : path.startsWith('/search/') ? medications
       : { canonical: 'ibuprofen', results: [{ translation: 'Fixture translation', language: 'Spanish', country: 'MX', brand: 'Fixture brand' }] }
     await route.fulfill({ json: body })
   })
@@ -48,7 +48,7 @@ test('language filters hide records and reset restores them without another sear
   await fixture(page)
   await search(page)
   let searches = 0
-  page.on('request', request => { if (new URL(request.url()).pathname === '/search') searches++ })
+  page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/search/')) searches++ })
   await page.getByRole('button', { name: /Filter Languages/ }).click()
   await page.getByRole('checkbox', { name: /French/ }).uncheck()
   await page.getByRole('button', { name: /Apply Filter/ }).click()
@@ -76,18 +76,18 @@ test('loading, no matches, failed request and retry have distinct states', async
   await fixture(page)
   let release: () => void = () => {}
   const pending = new Promise<void>(resolve => { release = resolve })
-  await page.route('**/search?*', async route => { await pending; await route.fulfill({ json: [] }) })
+  await page.route('**/search/*', async route => { await pending; await route.fulfill({ json: [] }) })
   await page.getByLabel('Medication name', { exact: true }).fill('missing')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Searching…' })).toBeVisible()
   await expect(page.locator('.workspace-skeleton-row')).toHaveCount(4)
   release()
   await expect(page.getByRole('heading', { name: 'No matching medications' })).toBeVisible()
-  await page.route('**/search?*', route => route.fulfill({ status: 503, json: { detail: 'Fixture unavailable' } }))
+  await page.route('**/search/*', route => route.fulfill({ status: 503, json: { detail: 'Fixture unavailable' } }))
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Fixture unavailable')
   await expect(page.getByRole('heading', { name: 'Search unavailable' })).toBeVisible()
-  await page.route('**/search?*', route => route.fulfill({ json: medications }))
+  await page.route('**/search/*', route => route.fulfill({ json: medications }))
   await search(page)
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
@@ -180,7 +180,7 @@ test('desktop workspace follows the Purist split layout and results toolbar', as
 test('long medication and brand names fit narrow and tablet layouts', async ({ page }) => {
   await fixture(page)
   const longName = 'SyntheticMedicationName'.repeat(8)
-  await page.route('**/search?*', route => route.fulfill({ json: [{ ...medications[0], name: longName, brand: 'SyntheticBrand'.repeat(8) }] }))
+  await page.route('**/search/*', route => route.fulfill({ json: [{ ...medications[0], name: longName, brand: 'SyntheticBrand'.repeat(8) }] }))
   for (const width of [320, 768]) {
     await page.setViewportSize({ width, height: 844 })
     await page.getByLabel('Medication name', { exact: true }).fill('synthetic')
@@ -359,7 +359,7 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('button', { name: 'Account', exact: true })).toContainText('fixture@example.test')
     await page.getByRole('button', { name: 'Account', exact: true }).click()
     if (width < 768) await page.keyboard.press('Escape')
-    const signedRequest = page.waitForRequest('**/search?*')
+    const signedRequest = page.waitForRequest('**/search/*')
     await search(page)
     expect((await signedRequest).headers().authorization).toBe('Bearer synthetic-fixture-token')
     if (width < 768) await page.getByRole('button', { name: 'Open navigation', exact: true }).click()
@@ -369,7 +369,7 @@ for (const width of [1440, 390]) {
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
     }
-    const unsignedRequest = page.waitForRequest('**/search?*')
+    const unsignedRequest = page.waitForRequest('**/search/*')
     await page.getByLabel('Medication name', { exact: true }).press('Enter')
     expect((await unsignedRequest).headers().authorization).toBeUndefined()
   })
@@ -532,14 +532,29 @@ test('language fades do not temporarily add page overflow', async ({ page }) => 
 
 test('failed searches offer retry and clear the error toast after success', async ({ page }) => {
   await fixture(page)
-  await page.route('**/search?*', route => route.fulfill({ status: 503, json: { detail: 'Fixture connection unavailable' } }))
+  await page.route('**/search/*', route => route.fulfill({ status: 503, json: { detail: 'Fixture connection unavailable' } }))
   await page.locator('#drug-search').fill('ibuprofen')
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Fixture connection unavailable')
-  await page.route('**/search?*', route => route.fulfill({ json: medications }))
+  await page.route('**/search/*', route => route.fulfill({ json: medications }))
   await page.getByRole('button', { name: 'Try again', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Ibuprofen', exact: true })).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('a 404 from search shows the no-matches state, not an error', async ({ page }) => {
+  await fixture(page)
+  let requested = ''
+  await page.route('**/search/*', route => {
+    requested = new URL(route.request().url()).pathname
+    return route.fulfill({ status: 404, json: { detail: 'Translation term not found.' } })
+  })
+  await page.locator('#drug-search').fill('Not a drug/x')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'No matching medications' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByText('Translation term not found.')).toHaveCount(0)
+  expect(requested).toBe('/search/not%20a%20drug%2Fx')
 })
 
 test('population errors use the shared toast and retain selected sources', async ({ page }) => {

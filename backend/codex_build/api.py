@@ -17,6 +17,7 @@ Endpoints
   POST /demo/load           Load built-in sample data
   POST /packs/load          Upload and load a language pack JSON
   GET  /languages           List language codes that have data in Neo4j
+  GET  /api/bulk-return     Protected JSON data export
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import os
 import tempfile
 import logging
 import secrets
-from typing import Any, List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, status, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +38,7 @@ from pydantic import BaseModel, Field, field_serializer
 from dotenv import load_dotenv
 
 import jwt
+import json
 from datetime import datetime, timedelta, timezone
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
@@ -49,6 +51,8 @@ from ocr.ocrmatching import router as ocr_router
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 # ── JSON Web Token (JWT) setup and functions ─────────────────────────────────
+# Deployments must set a stable, securely generated JWT_SECRET_KEY. The random
+# fallback keeps local runs working but invalidates every token on restart.
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "").strip() or secrets.token_urlsafe(48)
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24   # access lasts for 24 hours
@@ -149,6 +153,7 @@ try:
         authenticate_user,
         get_medication_export_records,
         get_clinical_export_records,
+        get_bulk_translation_records,
     )
 except Exception as exc:
     logging.critical("Failed to import codex backend: %s", exc)
@@ -159,20 +164,22 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(name)s  %(messa
 log = logging.getLogger("codex.api")
 
 BASE_DIR = Path(__file__).resolve().parent
+TARGET_FOLDER_PATH = BASE_DIR / "codex" / "language_packs"
 DEMO_PACKS_DIR = BASE_DIR / "demo_language_packs"
 LOAD_DEMO_DATA = os.getenv("LOAD_DEMO_DATA", "true").lower() in ("true", "1", "yes")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # seed default admin user (only when DEFAULT_ADMIN_* env vars are set)
     if os.getenv("TESTING") != "true":
         init_default_admin()
 
     if LOAD_DEMO_DATA:
-        log.info("Scanning demo language packs directory: %s", DEMO_PACKS_DIR)
-        if DEMO_PACKS_DIR.exists() and DEMO_PACKS_DIR.is_dir():
-            load_demo_data(str(DEMO_PACKS_DIR))
-        else:
-            log.warning("Demo language packs directory '%s' does not exist.", DEMO_PACKS_DIR)
+            log.info("Scanning demo language packs directory: %s", DEMO_PACKS_DIR)
+            if DEMO_PACKS_DIR.exists() and DEMO_PACKS_DIR.is_dir():
+                load_demo_data(str(DEMO_PACKS_DIR))
+            else:
+                log.warning("Demo language packs directory '%s' does not exist.", DEMO_PACKS_DIR)
     else:
         log.info("LOAD_DEMO_DATA is false; skipping automatic demo pack loading.")
 
@@ -385,6 +392,45 @@ class TokenResponse(BaseModel):
     role: str
 
 
+class BulkReturnRange(BaseModel):
+    start: int
+    end: Optional[int]
+
+
+class BulkReturnResponse(BaseModel):
+    range: BulkReturnRange
+    total: int
+    count: int
+    columns: List[str]
+    rows: List[Dict[str, Any]]
+
+
+def _parse_csv_query_values(values: Optional[List[str]]) -> List[str]:
+    """Support both ``?fields=a,b`` and ``?fields=a&fields=b`` syntax."""
+    parsed = []
+    for value in values or []:
+        for item in value.split(","):
+            item = item.strip()
+            if item and item not in parsed:
+                parsed.append(item)
+    return parsed
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert Neo4j-specific values into values accepted by JSON encoders."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return isoformat()
+    return str(value)
+
+
 # ── Routes ───────────────────────────────────────────────────────────────────
 
 @app.get(
@@ -409,8 +455,87 @@ def health():
         api_version=app.version,
     )
 
+
+@app.get(
+    "/api/bulk-return",
+    response_model=BulkReturnResponse,
+    summary="Return a spreadsheet-ready JSON data export",
+    tags=["data"],
+    dependencies=[Depends(require_roles(["medical professional", "administrator"]))],
+)
+def bulk_return(
+    start: int = Query(
+        0,
+        ge=0,
+        description="Zero-based index of the first row to return (inclusive).",
+    ),
+    end: Optional[int] = Query(
+        None,
+        ge=0,
+        description="Zero-based index of the last row to return (inclusive); omit for the end of the database.",
+    ),
+    fields: Optional[List[str]] = Query(
+        None,
+        description="Optional attributes to include; repeat or provide a comma-separated list.",
+    ),
+):
+    """Return a rectangular JSON table suitable for spreadsheets.
+
+    Joins terms, translations, brands, countries, and languages into useful
+    rows and supports predictable range-based chunks.
+    """
+    if end is not None and end < start:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="'end' must be greater than or equal to 'start'.",
+        )
+
+    requested_fields = _parse_csv_query_values(fields)
+
+    try:
+        with driver.session() as session:
+            total, database_fields, raw_rows = get_bulk_translation_records(
+                session,
+                start=start,
+                end=end,
+            )
+    except Exception as exc:
+        log.exception("bulk_return failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    available_fields = set(database_fields)
+
+    if requested_fields:
+        unknown_fields = [field for field in requested_fields if field not in available_fields]
+        if unknown_fields:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "message": "One or more requested fields are not present in the selected data.",
+                    "unknown_fields": unknown_fields,
+                    "available_fields": sorted(available_fields),
+                },
+            )
+        columns = requested_fields
+    else:
+        columns = database_fields
+
+    rows = [
+        {column: _json_safe(row.get(column)) for column in columns}
+        for row in raw_rows
+    ]
+    actual_end = start + len(rows) - 1 if rows else None
+
+    return BulkReturnResponse(
+        range=BulkReturnRange(start=start, end=actual_end),
+        total=total,
+        count=len(rows),
+        columns=columns,
+        rows=rows,
+    )
+
 @app.post(
-    "/search",
+    "/search/{term}",
     response_model=List[SearchResponse],
     tags=["translation"],
 )
@@ -420,7 +545,10 @@ def search(term: str):
         with driver.session() as session:
             results = search_database(session, term)
             if not results:
-                return []
+                raise HTTPException(
+                    status_code=404,
+                    detail="Translation term not found."
+                )
             for result in results:
                 canonical = result[0]
                 brand = result[1]
@@ -451,6 +579,8 @@ def search(term: str):
                         language=languages,
                         uploaded_at=""
                     ))
+    except HTTPException:
+        raise
     except Exception as exc:
         log.exception("search raised an unexpected error")
         raise HTTPException(status_code=500, detail="An unexpected error occurred while processing your search.")
@@ -529,6 +659,12 @@ def translate_term(body: TranslateRequest):
 
     resolved_canonical = raw.get("canonical") if isinstance(raw, dict) and raw.get("canonical") else body.term
 
+    if not results:
+        raise HTTPException(
+            status_code=404,
+            detail="Translation not found"
+        )
+
     return TranslateResponse(
         canonical=resolved_canonical,
         results=results,
@@ -600,6 +736,8 @@ async def load_pack(file: UploadFile = File(...)):
     """
     if not file.filename or not file.filename.endswith(".json"):
         raise HTTPException(status_code=400, detail="File must be a .json language pack")
+    
+    
 
     log.info("Loading language pack: %s", file.filename)
 
@@ -609,9 +747,18 @@ async def load_pack(file: UploadFile = File(...)):
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
+            
 
         message = load_language_pack(tmp_path)
+        
+        if message.startswith("Missing"):
+            raise HTTPException(status_code=400, detail=f"Invalid JSON format: {message}")
+        
         return MessageResponse(message=message)
+    except HTTPException:
+        raise
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid JSON format: malformed JSON")
     except Exception as exc:
         log.exception("load_pack failed")
         raise HTTPException(status_code=500, detail=str(exc))

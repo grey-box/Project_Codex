@@ -60,6 +60,11 @@ cp .env.example .env
 
 The defaults match `docker-compose.yml` exactly. Edit `.env` only if you have changed credentials or API keys (DrugBank, ICD-11).
 
+#### Authentication settings
+
+- `JWT_SECRET_KEY`: **required for any shared or deployed environment.** Set it to a stable, securely generated value (for example `python -c "import secrets; print(secrets.token_urlsafe(48))"`) and keep it out of source control. If it is empty, the API generates a random key at startup, so every token becomes invalid when the API restarts. Tokens expire after 24 hours.
+- `DEFAULT_ADMIN_EMAIL` / `DEFAULT_ADMIN_PASSWORD`: optional. A first administrator is created on startup only when **both** are set; no administrator credentials are built into the application.
+
 #### Demo Language Packs
 
 By default, the API automatically preloads sample language packs from `backend/codex_build/demo_language_packs/` on startup (`LOAD_DEMO_DATA=true`). To start with an empty database (for testing clean manual pack ingestion via UI or CLI), set `LOAD_DEMO_DATA=false` in `.env`.
@@ -198,12 +203,16 @@ All API responses returning tabular data use this envelope:
 | Method | Path            | Description                                                |
 | ------ | --------------- | ---------------------------------------------------------- |
 | GET    | `/health`       | Liveness check — API + Neo4j                               |
+| POST   | `/search/{term}` | Fuzzy-search medications, brands and translations (200 with results, 404 `Translation term not found.` when nothing matches) |
 | POST   | `/translate`    | Translate a drug name between languages                    |
 | GET    | `/audit/{term}` | Quality audit (missing translations / brands)              |
 | GET    | `/languages`    | List language codes loaded in Neo4j                        |
 | GET    | `/countries`    | List supported countries and their languages               |
 | POST   | `/csv/upload`   | Upload a Codex CSV → Neo4j                                 |
 | GET    | `/csv`          | Export full drug catalogue (sorted)                        |
+| GET    | `/api/medication-export` | Combined RxNorm + Codex medication export (`name_type`, `start_name`, `end_name`) |
+| GET    | `/api/clinical-export` | ICD-11 clinical findings JSON export                  |
+| GET    | `/api/bulk-return` | Protected, ranged spreadsheet/JSON export               |
 | POST   | `/ocrmatching/` | Extract text from image via OCR and fuzzy match drug terms |
 
 

@@ -46,7 +46,7 @@ export async function getLanguageCatalog(): Promise<LanguagesResponse> {
  */
 export async function searchDrug(query: string, signal?: AbortSignal): Promise<SearchResponse[]> {
   const response = await fetch(
-    `${API_BASE_URL}/search?term=${encodeURIComponent(query.toLowerCase())}`,
+    `${API_BASE_URL}/search/${encodeURIComponent(query.toLowerCase())}`,
     {
       method: 'POST',
       signal,
@@ -60,6 +60,13 @@ export async function searchDrug(query: string, signal?: AbortSignal): Promise<S
       }),
     }
   )
+
+  // POST /search/{term} answers 404 ("Translation term not found.") when no
+  // medication matches. That is an ordinary empty result, not a failure, so
+  // return no results and let the UI show its "no matching medications" state.
+  if (response.status === 404) {
+    return []
+  }
 
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null)

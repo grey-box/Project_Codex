@@ -10,8 +10,8 @@ async function search(page: Page) {
   let requests = 0
   await page.route('http://localhost:8000/**', route => {
     const path = new URL(route.request().url()).pathname
-    if (path === '/search') requests++
-    return route.fulfill({ json: path === '/languages' ? { languages: ['en', 'fr'] } : path === '/search' ? records : [] })
+    if (path.startsWith('/search/')) requests++
+    return route.fulfill({ json: path === '/languages' ? { languages: ['en', 'fr'] } : path.startsWith('/search/') ? records : [] })
   })
   await page.goto('/')
   await expect(page.getByLabel('Sort results', { exact: true })).toHaveCount(0)

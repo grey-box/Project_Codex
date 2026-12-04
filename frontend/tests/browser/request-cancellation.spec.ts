@@ -1,5 +1,8 @@
 import { test, expect, type Page } from '@playwright/test'
 
+// POST /search/{term}: the term is the URL-encoded last path segment
+const searchTerm = (url: string) => decodeURIComponent(new URL(url).pathname.split('/search/')[1] ?? '')
+
 // Synthetic responses only. Hold parsed JSON to exercise races even when the
 // browser has already received the response and abort alone cannot stop it.
 declare global {
@@ -19,7 +22,7 @@ async function fixture(page: Page) {
     const originalFetch = window.fetch.bind(window)
     window.fetch = async (input, init) => {
       const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname
-      if (path !== '/search' && path !== '/translate') return originalFetch(input, init)
+      if (!path.startsWith('/search/') && path !== '/translate') return originalFetch(input, init)
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
       const check: Window['requestChecks'][number] = { path, aborted: signal?.aborted ?? false, blocked: false }
       window.requestChecks.push(check)
@@ -43,7 +46,7 @@ async function fixture(page: Page) {
     const path = new URL(route.request().url()).pathname
     await route.fulfill({ json: path === '/languages'
       ? { languages: ['en', 'es', 'fr'] }
-      : path === '/search' ? medications
+      : path.startsWith('/search/') ? medications
       : { results: [{ translation: 'Current translation', brand: 'Fixture brand' }] },
     })
   })
@@ -76,14 +79,14 @@ test('editing a pending search aborts the fetch and allows a new search', async 
   await fixture(page)
   let finish: () => void = () => {}
   const pending = new Promise<void>(resolve => { finish = resolve })
-  await page.route('**/search?*', async route => {
-    if (new URL(route.request().url()).searchParams.get('term') === 'old') await pending
+  await page.route('**/search/*', async route => {
+    if (searchTerm(route.request().url()) === 'old') await pending
     await route.fulfill({ json: medications })
   })
-  const started = page.waitForRequest('**/search?*')
+  const started = page.waitForRequest('**/search/*')
   await search(page, 'old')
   await started
-  const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/search')
+  const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname.startsWith('/search/'))
   await page.getByLabel('Medication name', { exact: true }).fill('new')
   await cancelled
   await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeEnabled()
@@ -97,8 +100,8 @@ test('editing a pending search aborts the fetch and allows a new search', async 
 for (const status of [200, 503]) for (const oldFinishesLast of [false, true]) {
   test(`late search ${status}, old finishes last=${oldFinishesLast}, preserves the current request`, async ({ page }) => {
     await fixture(page)
-    await page.route('**/search?*', route => {
-      const old = new URL(route.request().url()).searchParams.get('term') === 'old'
+    await page.route('**/search/*', route => {
+      const old = searchTerm(route.request().url()) === 'old'
       return route.fulfill({ status: old ? status : 200, headers: { 'X-Fixture-Hold': 'body', 'Access-Control-Expose-Headers': 'X-Fixture-Hold' },
         json: old && status !== 200 ? { detail: 'Stale search failure' }
           : [{ ...medications[0], name: old ? 'Stale medication' : 'Current medication' }],
