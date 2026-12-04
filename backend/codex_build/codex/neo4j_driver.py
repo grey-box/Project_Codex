@@ -224,35 +224,41 @@ def get_equivalent_brands(session, term):
 
 # Searches for canonical terms given any input (canonical, translated, or fuzzy)
 def search_database(session, term): 
+    # Exact matches score 0.0; fuzzy matches score their Jaro-Winkler distance.
+    # Each (brand, base) pair keeps its best score and results come back
+    # closest match first (Arshit's ranking, restored after the Nov 14 revert).
     query = """
     CALL {
         MATCH (t:Term)
         WHERE t.canonical = $term
-        RETURN t.canonical AS brand, t.canonical AS base
+        RETURN t.canonical AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)<-[:CONTAINS]-(b:Brand)
         WHERE b.name = $term
-        RETURN b.name AS brand, t.canonical AS base
+        RETURN b.name AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
         WHERE tr.text = $term
-        RETURN t.canonical AS brand, t.canonical AS base
+        RETURN t.canonical AS brand, t.canonical AS base, 0.0 AS distance
         UNION
         MATCH (t:Term)
-        WHERE apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) < 0.20
-        RETURN t.canonical AS brand, t.canonical AS base
+        WITH t, apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN t.canonical AS brand, t.canonical AS base, distance
         UNION
         MATCH (t:Term)<-[:CONTAINS]-(b:Brand)
-        WHERE apoc.text.jaroWinklerDistance(toLower(b.name), toLower($term)) < 0.20
-        RETURN b.name AS brand, t.canonical AS base
+        WITH t, b, apoc.text.jaroWinklerDistance(toLower(b.name), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN b.name AS brand, t.canonical AS base, distance
         UNION
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
-        WHERE apoc.text.jaroWinklerDistance(toLower(tr.text), toLower($term)) < 0.20
-        RETURN t.canonical AS brand, t.canonical AS base
+        WITH t, tr, apoc.text.jaroWinklerDistance(toLower(tr.text), toLower($term)) AS distance
+        WHERE distance < 0.20
+        RETURN t.canonical AS brand, t.canonical AS base, distance
     }
-    WITH collect({brand: brand, base: base}) AS results
-    UNWIND results AS row
-    RETURN row.brand AS brand, row.base AS base
+    WITH brand, base, min(distance) AS distance
+    RETURN brand, base
+    ORDER BY distance ASC, toLower(base), toLower(brand)
     """
 
     results = session.run(query, term=term)

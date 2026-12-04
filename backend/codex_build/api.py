@@ -614,6 +614,14 @@ def translate_term(body: TranslateRequest):
     """
     log.info("Translate  term=%r  lang=%s  country=%s", body.term, body.lang, body.country)
 
+    # Restored from acl-branch (Arshit's unhappy-path handling), which the
+    # Nov 14 search revert removed along with the synonym changes.
+    if body.lang and not language_exists(body.lang):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Language pack '{body.lang}' is not loaded"
+        )
+
     try:
         raw_data = translate(term=body.term, lang=body.lang, country=body.country)
         if isinstance(raw_data, str):
