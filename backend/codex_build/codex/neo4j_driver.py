@@ -154,15 +154,15 @@ def search_database(session, term):
     query = """
     CALL {
         MATCH (t:Term)
-        WHERE t.canonical = $term
+        WHERE t.canonical = toLower($term)
         RETURN t.canonical AS brand, t.canonical AS base
         UNION
         MATCH (t:Term)<-[:CONTAINS]-(b:Brand)
-        WHERE b.name = $term
+        WHERE b.name = toLower($term)
         RETURN b.name AS brand, t.canonical AS base
         UNION
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
-        WHERE tr.text = $term
+        WHERE tr.text = toLower($term)
         RETURN t.canonical AS brand, t.canonical AS base
         UNION
         MATCH (t:Term)
@@ -176,6 +176,38 @@ def search_database(session, term):
         MATCH (t:Term)<-[:OF_TERM]-(tr:Translation)
         WHERE apoc.text.jaroWinklerDistance(toLower(tr.text), toLower($term)) < 0.20
         RETURN t.canonical AS brand, t.canonical AS base
+        UNION
+        MATCH (d:DRUG)
+        WHERE d.title = toLower($term)
+        RETURN d.title AS brand, d.title AS base
+        UNION
+        MATCH (d:DRUG)
+        WHERE apoc.text.jaroWinklerDistance(toLower(d.title), toLower($term)) < 0.20
+        RETURN d.title AS brand, d.title AS base
+        UNION
+        MATCH (s:SNOMED)
+        WHERE s.title = toLower($term)
+        RETURN s.title AS brand, s.title AS base
+        UNION
+        MATCH (s:SNOMED)
+        WHERE apoc.text.jaroWinklerDistance(toLower(s.title), toLower($term)) < 0.20
+        RETURN s.title AS brand, s.title AS base
+        UNION
+        MATCH (r:RXN)
+        WHERE r.name = toLower($term)
+        RETURN r.name AS brand, r.name AS base
+        UNION
+        MATCH (r:RXN)
+        WHERE apoc.text.jaroWinklerDistance(toLower(r.name), toLower($term)) < 0.20
+        RETURN r.name AS brand, r.name AS base
+        UNION
+        MATCH (i:ICD)
+        WHERE i.title = toLower($term)
+        RETURN i.title AS brand, i.title AS base
+        UNION
+        MATCH (i:ICD)
+        WHERE apoc.text.jaroWinklerDistance(toLower(i.title), toLower($term)) < 0.20
+        RETURN i.title AS brand, i.title AS base
     }
     WITH collect({brand: brand, base: base}) AS results
     UNWIND results AS row
@@ -257,7 +289,6 @@ def get_brands_for_term(session, term):
     query = """
     MATCH (t:Term)
     WHERE t.canonical = $term
-        OR apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) < 0.20
     MATCH (tr:Translation)-[:OF_TERM]->(t)
     MATCH (tr)-[:HAS_BRAND]->(b:Brand)
     MATCH (b)-[:SOLD_IN]->(c:Country)
@@ -275,7 +306,6 @@ def get_countries_for_term(session, term):
     query = """
     MATCH (t:Term)
     WHERE t.canonical = $term
-        OR apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) < 0.20
     MATCH (tr:Translation)-[:OF_TERM]->(t)
     WHERE toLower(tr.text) = toLower(t.canonical)
     RETURN collect(DISTINCT tr.country) AS country
@@ -292,7 +322,6 @@ def get_languages_for_term(session, term):
     query = """
     MATCH (t:Term)
     WHERE t.canonical = $term
-        OR apoc.text.jaroWinklerDistance(toLower(t.canonical), toLower($term)) < 0.20
     MATCH (tr:Translation)-[:OF_TERM]->(t)
     WHERE toLower(tr.text) = toLower(t.canonical)
     MATCH (tr)-[:IN_LANGUAGE]->(l:Language)
@@ -310,7 +339,6 @@ def get_countries_for_brand(session, term):
     query = """
     MATCH (b:Brand)
     WHERE b.name = $term
-        OR apoc.text.jaroWinklerDistance(toLower(b.name), toLower($term)) < 0.20
     MATCH (tr:Translation)-[:HAS_BRAND]->(b)
     RETURN collect(DISTINCT tr.country) AS country
     ORDER BY country

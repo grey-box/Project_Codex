@@ -263,6 +263,10 @@ def search(term: str):
                 if not brand:
                     countries = get_countries_for_term(session, canonical)
                     languages = get_languages_for_term(session, canonical)
+                    if not countries:
+                        countries = "US"
+                    if not languages:
+                        languages = "EN"
                     search_results.append(SearchResponse(
                         source_id="0",
                         source_name="",
@@ -277,6 +281,10 @@ def search(term: str):
                 else:
                     countries = get_countries_for_brand(session, brand)
                     languages = get_languages_for_brand(session, brand)
+                    if not countries:
+                        countries = "US"
+                    if not languages:
+                        languages = "EN"
                     search_results.append(SearchResponse(
                         source_id="0",
                         source_name="",
